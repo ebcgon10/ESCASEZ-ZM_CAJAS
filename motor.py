@@ -635,9 +635,16 @@ def hoja_reposicion(resumen, movs):
     h = h[h["cantidad"] > 0]
     h["pasillo"] = h["ubicacion_destino"].map(pasillo_de)
     h["sin_stock"] = (h["ubicacion_origen"] == SIN_STOCK).astype(int)
-    h = h.sort_values(["pasillo", "ubicacion_destino", "sin_stock", "caducidad"])
-    r = resumen.set_index("ubicacion_zm_caja") if resumen is not None and not resumen.empty else pd.DataFrame()
-    col = lambda c, defecto: h["ubicacion_destino"].map(r[c]).fillna(defecto).values if c in r else defecto  # noqa: E731
+    h = h.sort_values(["pasillo", "ubicacion_destino", "articulo", "sin_stock", "caducidad"])
+    # cruce por posición + SKU: una posición puede tener 2 artículos en la preferencia
+    r = (resumen.drop_duplicates(["ubicacion_zm_caja", "sku_sap"]).set_index(["ubicacion_zm_caja", "sku_sap"])
+         if resumen is not None and not resumen.empty else pd.DataFrame())
+    llave = pd.MultiIndex.from_arrays([h["ubicacion_destino"], h["articulo"]])
+
+    def col(c, defecto):
+        if c not in r:
+            return defecto
+        return pd.Series(r[c].reindex(llave).values).fillna(defecto).values
     return pd.DataFrame({"Pasillo": h["pasillo"].values, "Zona": col("tipo_zona", "ZM_CAJA"),
                          "SKU": h["articulo"].values, "Descripción": h["descripcion"].values,
                          "Venta": col("venta_cajas", 0).astype(int), "Stock picking": col("stock_picking", 0).astype(int),
