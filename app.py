@@ -87,6 +87,7 @@ if st.button(f"🚀 Procesar Reposición {tipo if tipo != 'AMBAS' else 'ZM_CAJA 
                                                zonas_mov=motor.ZONAS_TIPO[tipo])
             st.session_state["tipo"] = tipo
             st.session_state["hoja"] = motor.hoja_reposicion(resumen, movs)
+            st.session_state["resumen"] = resumen
             st.session_state["emision"] = datetime.now(ZoneInfo("America/Santiago")).strftime("%d/%m/%Y %H:%M")
         except Exception as e:
             st.session_state.pop("hoja", None)
@@ -106,14 +107,14 @@ if "hoja" in st.session_state:
 
     filas = ""
     pasillo_ant = None
-    for i, (pas, zona, sku, desc, org, dst, cant) in enumerate(hoja.itertuples(index=False, name=None), start=1):
+    for i, (pas, zona, sku, desc, vta, stp, org, dst, cant) in enumerate(hoja.itertuples(index=False, name=None), start=1):
         if pas != pasillo_ant:
-            filas += f'<tr class="pas"><td colspan="8">PASILLO {escape(str(pas))}</td></tr>'
+            filas += f'<tr class="pas"><td colspan="10">PASILLO {escape(str(pas))}</td></tr>'
             pasillo_ant = pas
         zc = "zp" if zona == "ZM_PALLET" else "zc"
-        sin = org == "SIN STOCK"
+        sin = org == motor.SIN_STOCK
         filas += f"""<tr{' class="sin"' if sin else ''}><td class="c">{i}</td><td class="c {zc}">{escape(str(zona))}</td><td class="sku">{escape(str(sku))}</td>
-          <td>{escape(str(desc))}</td><td class="c org">{escape(str(org))}</td>
+          <td>{escape(str(desc))}</td><td class="c">{vta}</td><td class="c">{stp}</td><td class="c org">{escape(str(org))}</td>
           <td class="c dst">{escape(str(dst))}</td><td class="c qty">{cant}</td><td class="chk"></td></tr>"""
 
     html = f"""<style>
@@ -142,8 +143,10 @@ if "hoja" in st.session_state:
         <div class="em"><b>Fecha emisión:</b> {emision} hrs</div></div>
       <div class="tot"><b>Total SKUs:</b> {n_sku} &nbsp;|&nbsp; <b>Total filas:</b> {n_filas}
         &nbsp;|&nbsp; <b>Total cajas:</b> {n_cajas}</div>
-      <table><thead><tr><th>#</th><th>Zona</th><th>SKU</th><th>Descripción producto</th><th>Origen (almacenamiento)</th>
+      <table><thead><tr><th>#</th><th>Zona</th><th>SKU</th><th>Descripción producto</th><th>Venta</th><th>Stock picking</th><th>Origen (almacenamiento)</th>
         <th>Destino (surtido)</th><th>Cantidad</th><th>Check ✓</th></tr></thead><tbody>{filas}</tbody></table>
+      <div style="font-size:13px;margin-top:8px"><b>SIN STOCK ALMAC.</b> = después de usar el stock de picking y el de
+        ALMAC/ALMPIC/MIX-01/REBA-01/STREC, todavía faltan esas cajas para cubrir la venta.</div>
     </div>
     <div class="no-print" style="text-align:center"><button class="btn" onclick="window.print()">🖨️ Imprimir hoja</button></div>"""
     components.html(html, height=min(260 + 46 * (n_filas + hoja["Pasillo"].nunique()), 4000), scrolling=True)
@@ -156,10 +159,27 @@ if "hoja" in st.session_state:
         ws.write(0, 0, f"REPOSICIÓN {nombre_tipo} · {emision} · {n_sku} SKUs · {n_cajas} cajas",
                  wb.add_format({"bold": True, "font_size": 13}))
         head = wb.add_format({"bold": True, "bg_color": "#1E293B", "font_color": "white", "border": 1})
-        for j, (c, w) in enumerate(zip(out.columns, [11, 14, 42, 22, 18, 10, 10])):
+        for j, (c, w) in enumerate(zip(out.columns, [11, 14, 42, 9, 12, 22, 18, 10, 10])):
             ws.write(2, j, c, head)
             ws.set_column(j, j, w)
         ws.set_landscape(); ws.set_paper(9); ws.fit_to_pages(1, 0); ws.repeat_rows(2)
     st.download_button("⬇️ Descargar Excel", buf.getvalue(), file_name=f"reposicion_{tipo_h.lower()}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        use_container_width=True)
+
+    res = st.session_state.get("resumen")
+    if res is not None and not res.empty:
+        with st.expander("🔎 Revisar stock leído por SKU (venta, picking, almacenamiento)"):
+            st.caption("Si 'Stock picking' sale 0 y en el WMS hay stock, revisa que en vida útil la ubicación sea la misma "
+                       "de la preferencia y el estado sea D.")
+            ver = res[["ubicacion_zm_caja", "tipo_zona", "sku_sap", "descripcion", "venta_cajas", "capacidad",
+                       "stock_picking", "stock_almacenamiento", "necesidad", "faltante_cd", "estado"]].rename(columns={
+                "ubicacion_zm_caja": "Posición", "tipo_zona": "Zona", "sku_sap": "SKU", "descripcion": "Descripción",
+                "venta_cajas": "Venta", "capacidad": "Capacidad", "stock_picking": "Stock picking",
+                "stock_almacenamiento": "Stock almacenamiento", "necesidad": "Necesidad",
+                "faltante_cd": "Sin stock almac.", "estado": "Estado"})
+            buscar = st.text_input("Filtrar por SKU o posición")
+            if buscar:
+                b = buscar.strip().upper()
+                ver = ver[ver["SKU"].str.upper().str.contains(b, regex=False) | ver["Posición"].str.contains(b, regex=False)]
+            st.dataframe(ver.sort_values("Sin stock almac.", ascending=False), use_container_width=True, hide_index=True)

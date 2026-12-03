@@ -71,7 +71,10 @@ def _txt(s):
 
 
 def _num(s):
-    return pd.to_numeric(s.astype(str).str.replace(",", ".", regex=False), errors="coerce").fillna(0)
+    s = s.astype(str).str.strip()
+    miles = s.str.match(r"^-?\d{1,3}(\.\d{3})+$")          # 1.200 = mil doscientos
+    s = s.where(~miles, s.str.replace(".", "", regex=False))
+    return pd.to_numeric(s.str.replace(",", ".", regex=False), errors="coerce").fillna(0)
 
 
 def _bytes(archivo):
@@ -202,6 +205,10 @@ def cargar_vida_util(archivo):
         raise ValueError(f"A operaciones de vida útil le faltan columnas: {', '.join(sorted(faltan))}")
     for c in ["Area", "Ubicacion", "LPN", "Articulo", "Descripcion", "Estado de inventario"]:
         df[c] = _txt(df[c])
+    df["Area"] = df["Area"].str.upper()
+    df["Ubicacion"] = df["Ubicacion"].str.upper().str.replace(" ", "", regex=False)
+    df["Articulo"] = df["Articulo"].str.upper().str.replace(r"\.0$", "", regex=True)
+    df["Estado de inventario"] = df["Estado de inventario"].str.upper()
     df["Cantidad"] = _num(df["Cantidad"])
     df["Fecha de caducidad"] = pd.to_datetime(df["Fecha de caducidad"], dayfirst=True, errors="coerce")
     return df
@@ -347,6 +354,9 @@ def calcular(fleet, vu, ubic, pref, zonas, paletizado=None, fecha_ref=None, holg
     venta = venta[venta["venta_cajas"] > 0]
 
     vu = vu.copy()
+    # el artículo de vida útil puede venir sin ceros a la izquierda (836 vs 000836): se lleva al código del maestro
+    cod_maestro = dict(zip(norm_codigo(pref["articulo"]), pref["articulo"]))
+    vu["Articulo"] = norm_codigo(vu["Articulo"]).map(cod_maestro).fillna(vu["Articulo"])
     vu["dias_vida"] = (vu["Fecha de caducidad"] - fecha_ref).dt.days
     disp = vu[vu["Estado de inventario"] == "D"]
     st_pick = (disp.groupby(["Ubicacion", "Articulo"], as_index=False)["Cantidad"].sum()
@@ -600,10 +610,13 @@ def propuesta_adc(alertas, ubic, pref):
     return adc
 
 
+SIN_STOCK = "SIN STOCK ALMAC."
+
+
 def hoja_reposicion(resumen, movs):
     """Hoja única para bodega: SKU · Descripción · Origen · Destino · Cantidad, ordenada por pasillo.
     Cantidad = venta - stock en la posición (lo necesario para cumplir todo lo pedido), repartida
-    por LPN de origen según FEFO. Si no hay stock en almacenamiento, el origen queda 'SIN STOCK'."""
+    por LPN de origen según FEFO. Si no hay stock en almacenamiento, el origen queda SIN_STOCK."""
     filas = []
     if movs is not None and not movs.empty:
         m = movs[movs["tipo_tarea"] == "Escasez"]
@@ -613,21 +626,22 @@ def hoja_reposicion(resumen, movs):
     if resumen is not None and not resumen.empty:
         q = resumen[resumen["faltante_cd"] > 0]
         filas.append(pd.DataFrame({"articulo": q["sku_sap"], "descripcion": q["descripcion"],
-                                   "ubicacion_origen": "SIN STOCK", "ubicacion_destino": q["ubicacion_zm_caja"],
+                                   "ubicacion_origen": SIN_STOCK, "ubicacion_destino": q["ubicacion_zm_caja"],
                                    "cantidad": q["faltante_cd"], "caducidad": pd.NaT}))
     if not filas:
-        return pd.DataFrame(columns=["Pasillo", "Zona", "SKU", "Descripción", "Origen", "Destino", "Cantidad"])
+        return pd.DataFrame(columns=["Pasillo", "Zona", "SKU", "Descripción", "Venta", "Stock picking", "Origen",
+                                     "Destino", "Cantidad"])
     h = pd.concat(filas, ignore_index=True)
     h = h[h["cantidad"] > 0]
     h["pasillo"] = h["ubicacion_destino"].map(pasillo_de)
-    h["sin_stock"] = (h["ubicacion_origen"] == "SIN STOCK").astype(int)
+    h["sin_stock"] = (h["ubicacion_origen"] == SIN_STOCK).astype(int)
     h = h.sort_values(["pasillo", "ubicacion_destino", "sin_stock", "caducidad"])
-    zona = (resumen.set_index("ubicacion_zm_caja")["tipo_zona"].to_dict()
-            if resumen is not None and "tipo_zona" in resumen else {})
-    return pd.DataFrame({"Pasillo": h["pasillo"].values,
-                         "Zona": h["ubicacion_destino"].map(zona).fillna("ZM_CAJA").values,
-                         "SKU": h["articulo"].values,
-                         "Descripción": h["descripcion"].values, "Origen": h["ubicacion_origen"].values,
+    r = resumen.set_index("ubicacion_zm_caja") if resumen is not None and not resumen.empty else pd.DataFrame()
+    col = lambda c, defecto: h["ubicacion_destino"].map(r[c]).fillna(defecto).values if c in r else defecto  # noqa: E731
+    return pd.DataFrame({"Pasillo": h["pasillo"].values, "Zona": col("tipo_zona", "ZM_CAJA"),
+                         "SKU": h["articulo"].values, "Descripción": h["descripcion"].values,
+                         "Venta": col("venta_cajas", 0).astype(int), "Stock picking": col("stock_picking", 0).astype(int),
+                         "Origen": h["ubicacion_origen"].values,
                          "Destino": h["ubicacion_destino"].values, "Cantidad": h["cantidad"].astype(int).values})
 
 
