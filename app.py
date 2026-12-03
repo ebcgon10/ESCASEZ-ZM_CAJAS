@@ -42,7 +42,7 @@ div[data-testid="stDownloadButton"] button {{ background: #fff !important; color
 hr {{ border-color: #B9D3B2 !important; }}
 </style>""", unsafe_allow_html=True)
 
-st.markdown('<div class="titulo">Escasez ZM_CAJAS · Reposición antes de liberar</div>', unsafe_allow_html=True)
+st.markdown('<div class="titulo">Escasez ZM_CAJAS / ZM_PALLET · Reposición antes de liberar</div>', unsafe_allow_html=True)
 
 
 @st.cache_data
@@ -65,8 +65,12 @@ with c2:
     st.markdown('<div class="subt">2. Operaciones de Vida Útil</div>', unsafe_allow_html=True)
     f_vu = st.file_uploader("Archivo de inventario", type=["csv"], key="vu")
 
+st.markdown('<div class="subt">3. Tipo de posición</div>', unsafe_allow_html=True)
+TIPOS = {"📦 ZM_CAJA": "ZM_CAJA", "🟫 ZM_PALLET (ZM_PICK + ZM_PALLET)": "ZM_PALLET", "🔀 Ambas": "AMBAS"}
+tipo = TIPOS[st.radio("Tipo de posición", list(TIPOS), horizontal=True, label_visibility="collapsed")]
+
 st.divider()
-if st.button("🚀 Procesar Reposición ZM_CAJAS", use_container_width=True):
+if st.button(f"🚀 Procesar Reposición {tipo if tipo != 'AMBAS' else 'ZM_CAJA + ZM_PALLET'}", use_container_width=True):
     if not (f_fleet and f_vu):
         st.error("Sube los 2 archivos: fleetloader y operaciones de vida útil.")
     else:
@@ -79,7 +83,9 @@ if st.button("🚀 Procesar Reposición ZM_CAJAS", use_container_width=True):
             fleet = motor.preparar_fleet(raw, cols, bb, pal)
             vu = motor.cargar_vida_util(f_vu)
             hoy = datetime.now(ZoneInfo("America/Santiago")).date()
-            resumen, movs, *_ = motor.calcular(fleet, vu, ub, pr, zm, pal, fecha_ref=hoy, bajar_restos=False)
+            resumen, movs, *_ = motor.calcular(fleet, vu, ub, pr, zm, pal, fecha_ref=hoy, bajar_restos=False,
+                                               zonas_mov=motor.ZONAS_TIPO[tipo])
+            st.session_state["tipo"] = tipo
             st.session_state["hoja"] = motor.hoja_reposicion(resumen, movs)
             st.session_state["emision"] = datetime.now(ZoneInfo("America/Santiago")).strftime("%d/%m/%Y %H:%M")
         except Exception as e:
@@ -89,21 +95,24 @@ if st.button("🚀 Procesar Reposición ZM_CAJAS", use_container_width=True):
 if "hoja" in st.session_state:
     hoja = st.session_state["hoja"]
     emision = st.session_state["emision"]
+    tipo_h = st.session_state.get("tipo", "ZM_CAJA")
+    nombre_tipo = "ZM_CAJA + ZM_PALLET" if tipo_h == "AMBAS" else tipo_h
     if hoja.empty:
-        st.success("No hay nada que reponer: el stock en las posiciones ZM_CAJA cubre toda la venta. 🎉")
+        st.success(f"No hay nada que reponer: el stock en las posiciones {nombre_tipo} cubre toda la venta. 🎉")
         st.stop()
 
     n_sku, n_filas, n_cajas = hoja["SKU"].nunique(), len(hoja), int(hoja["Cantidad"].sum())
-    st.success(f"Procesamiento exitoso: {n_sku} SKUs, {n_filas} filas.")
+    st.success(f"Procesamiento exitoso ({nombre_tipo}): {n_sku} SKUs, {n_filas} filas.")
 
     filas = ""
     pasillo_ant = None
-    for i, (pas, sku, desc, org, dst, cant) in enumerate(hoja.itertuples(index=False, name=None), start=1):
+    for i, (pas, zona, sku, desc, org, dst, cant) in enumerate(hoja.itertuples(index=False, name=None), start=1):
         if pas != pasillo_ant:
-            filas += f'<tr class="pas"><td colspan="7">PASILLO {escape(str(pas))}</td></tr>'
+            filas += f'<tr class="pas"><td colspan="8">PASILLO {escape(str(pas))}</td></tr>'
             pasillo_ant = pas
+        zc = "zp" if zona == "ZM_PALLET" else "zc"
         sin = org == "SIN STOCK"
-        filas += f"""<tr{' class="sin"' if sin else ''}><td class="c">{i}</td><td class="sku">{escape(str(sku))}</td>
+        filas += f"""<tr{' class="sin"' if sin else ''}><td class="c">{i}</td><td class="c {zc}">{escape(str(zona))}</td><td class="sku">{escape(str(sku))}</td>
           <td>{escape(str(desc))}</td><td class="c org">{escape(str(org))}</td>
           <td class="c dst">{escape(str(dst))}</td><td class="c qty">{cant}</td><td class="chk"></td></tr>"""
 
@@ -120,6 +129,7 @@ if "hoja" in st.session_state:
       .org {{ color: #1E3A8A; font-weight: bold; }} .dst {{ color: #065F46; font-weight: bold; }}
       .qty {{ font-size: 20px; font-weight: bold; }} .chk {{ width: 90px; }}
       tr.pas td {{ background: #E2E8F0; font-weight: bold; font-size: 14px; letter-spacing: 1px; }}
+      .zc {{ color: #065F46; font-weight: bold; font-size: 13px; }} .zp {{ color: #92400E; font-weight: bold; font-size: 13px; }}
       tr.sin td {{ background: #FDE2E2; }} tr.sin .org {{ color: #A6093D; }}
       .btn {{ background: {VERDE}; color: #fff; font-weight: bold; padding: 12px 26px; font-size: 16px;
               border: none; border-radius: 8px; cursor: pointer; margin-top: 14px; }}
@@ -128,11 +138,11 @@ if "hoja" in st.session_state:
         @page {{ size: A4 landscape; margin: 10mm; }} }}
     </style>
     <div class="card">
-      <div class="top"><div class="t">Reposición ZM_CAJAS / Hoja de ruta</div>
+      <div class="top"><div class="t">Reposición {nombre_tipo} / Hoja de ruta</div>
         <div class="em"><b>Fecha emisión:</b> {emision} hrs</div></div>
       <div class="tot"><b>Total SKUs:</b> {n_sku} &nbsp;|&nbsp; <b>Total filas:</b> {n_filas}
         &nbsp;|&nbsp; <b>Total cajas:</b> {n_cajas}</div>
-      <table><thead><tr><th>#</th><th>SKU</th><th>Descripción producto</th><th>Origen (almacenamiento)</th>
+      <table><thead><tr><th>#</th><th>Zona</th><th>SKU</th><th>Descripción producto</th><th>Origen (almacenamiento)</th>
         <th>Destino (surtido)</th><th>Cantidad</th><th>Check ✓</th></tr></thead><tbody>{filas}</tbody></table>
     </div>
     <div class="no-print" style="text-align:center"><button class="btn" onclick="window.print()">🖨️ Imprimir hoja</button></div>"""
@@ -143,13 +153,13 @@ if "hoja" in st.session_state:
         out = hoja.drop(columns="Pasillo").assign(Check="")
         out.to_excel(xw, sheet_name="Reposición", index=False, startrow=2)
         ws, wb = xw.sheets["Reposición"], xw.book
-        ws.write(0, 0, f"REPOSICIÓN ZM_CAJAS · {emision} · {n_sku} SKUs · {n_cajas} cajas",
+        ws.write(0, 0, f"REPOSICIÓN {nombre_tipo} · {emision} · {n_sku} SKUs · {n_cajas} cajas",
                  wb.add_format({"bold": True, "font_size": 13}))
         head = wb.add_format({"bold": True, "bg_color": "#1E293B", "font_color": "white", "border": 1})
-        for j, (c, w) in enumerate(zip(out.columns, [14, 42, 22, 18, 10, 10])):
+        for j, (c, w) in enumerate(zip(out.columns, [11, 14, 42, 22, 18, 10, 10])):
             ws.write(2, j, c, head)
             ws.set_column(j, j, w)
         ws.set_landscape(); ws.set_paper(9); ws.fit_to_pages(1, 0); ws.repeat_rows(2)
-    st.download_button("⬇️ Descargar Excel", buf.getvalue(), file_name="reposicion_zm_cajas.xlsx",
+    st.download_button("⬇️ Descargar Excel", buf.getvalue(), file_name=f"reposicion_{tipo_h.lower()}.xlsx",
                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                        use_container_width=True)

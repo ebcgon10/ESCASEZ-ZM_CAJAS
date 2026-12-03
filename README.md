@@ -6,8 +6,9 @@ va a faltar en vez de ir eliminando la escasez ruta por ruta.
 
 ## Uso
 1. Sube el **fleetloader** (`FLETBxxxx.TXT`) y las **operaciones de vida útil** (`.csv`).
-2. Presiona **Procesar**.
-3. Sale una sola hoja, ordenada por pasillo: **SKU · Descripción · Origen (almacenamiento) · Destino (surtido) ·
+2. Elige el **tipo de posición**: 📦 **ZM_CAJA** (zona `ZM_CAJ`), 🟫 **ZM_PALLET** (zonas `ZM_PICK` + `ZM_PALLET`, pallet en piso) o 🔀 **Ambas**.
+3. Presiona **Procesar**.
+4. Sale una sola hoja, ordenada por pasillo: **Zona · SKU · Descripción · Origen (almacenamiento) · Destino (surtido) ·
    Cantidad · Check**. Se imprime o se descarga en Excel.
 
 **Cantidad** = venta del fleetloader − stock en la posición ZM_CAJA: lo que hay que reponer para cumplir todo lo
@@ -29,7 +30,7 @@ Se puede subir más de un fleetloader si la venta del día viene en varias sesio
 - `zonas.csv`: zona de trabajo / movimiento (`ZM_CAJ`, `ZM_PICK`, …).
 - `paletizado.csv`: cajas por pallet (si falta, se usa la norma del Truck: `QTY_PER_LAYER × LAYERS_PER_PALLET`).
 
-Maestros cargados desde *Datos_para_armar.xlsx* (14-11-2026). Para actualizarlos, reemplaza
+Maestros cargados desde *Datos_para_armar.xlsx* (03-12-2026; `preferencia.csv` trae además *Posicion Picking NIVEL 1/2*). Para actualizarlos, reemplaza
 `ubicaciones.csv`, `preferencia.csv` y `zonas.csv` en `maestros/` (mismas columnas).
 
 ## Cálculo
@@ -51,7 +52,8 @@ Maestros cargados desde *Datos_para_armar.xlsx* (14-11-2026). Para actualizarlos
    - Control FEFO automático: la app verifica que ningún LPN más antiguo quede sin consumir.
    - Alerta cuando la posición de picking tiene un lote más nuevo que el almacenamiento.
 
-Los SKU sin posición ZM_CAJA (ZM_PICK / ZM_PALLET) quedan fuera: van por trabajo dirigido del WMS.
+Con **ZM_CAJA** los SKU de pallet (ZM_PICK / ZM_PALLET) quedan fuera; con **ZM_PALLET** se calculan con la misma lógica
+(capacidad en Piezas del maestro); con **Ambas** salen juntos y la columna *Zona* indica cuál es cuál.
 
 
 ## Ejecutar

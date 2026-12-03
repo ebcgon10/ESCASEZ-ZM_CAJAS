@@ -20,7 +20,8 @@ Flujo
    Si un resto en altura cabe entero en el espacio libre de la posición, se baja completo.
 7. Primera ruta que caería en escasez (con el stock de hoy y con la posición llena).
 
-ZM_PICK / ZM_PALLET no se calculan aquí: van por trabajo dirigido del WMS.
+Tipo de posición (zonas_mov en calcular): ZM_CAJA = ZM_CAJ (cajas) · ZM_PALLET = ZM_PICK + ZM_PALLET
+(pallet en piso) · AMBAS. Por defecto solo ZM_CAJ.
 """
 import io
 import math
@@ -313,13 +314,21 @@ ESTADOS = {"Quiebre CD (no alcanza almacenamiento)": "#F4CCCC",
            "Cubierto con stock picking": "#D9EAD3"}
 
 
+ZONAS_TIPO = {"ZM_CAJA": ("ZM_CAJ",), "ZM_PALLET": ("ZM_PICK", "ZM_PALLET"),
+              "AMBAS": ("ZM_CAJ", "ZM_PICK", "ZM_PALLET")}
+NOMBRE_ZONA = {"ZM_CAJ": "ZM_CAJA", "ZM_PICK": "ZM_PALLET", "ZM_PALLET": "ZM_PALLET"}
+
+
 def calcular(fleet, vu, ubic, pref, zonas, paletizado=None, fecha_ref=None, holgura_pct=0.0,
-             bajar_restos=True, usar_zm_pick=False):
+             bajar_restos=True, usar_zm_pick=False, zonas_mov=("ZM_CAJ",)):
+    """zonas_mov: zonas de movimiento destino. ZM_CAJ = cajas; ZM_PICK/ZM_PALLET = pallet en piso."""
+    zonas_mov = tuple(zonas_mov)
     fecha_ref = pd.Timestamp(fecha_ref or pd.Timestamp.today().normalize())
     alertas = []
 
     # posiciones ZM_CAJ con artículo asignado (1 por artículo)
-    pos = zonas[zonas["zona_movimiento"] == "ZM_CAJ"][["ubicacion", "zona_trabajo"]].drop_duplicates("ubicacion")
+    pos = (zonas[zonas["zona_movimiento"].isin(zonas_mov)][["ubicacion", "zona_trabajo", "zona_movimiento"]]
+           .drop_duplicates("ubicacion"))
     pos = pos.merge(pref[["ubicacion", "articulo", "secuencia"]], on="ubicacion")
     pos = pos[pos["articulo"] != ""].merge(ubic[["ubicacion", "capacidad", "unidad_cap"]], on="ubicacion", how="left")
     for u_, g_ in pos.groupby("ubicacion"):
@@ -327,7 +336,7 @@ def calcular(fleet, vu, ubic, pref, zonas, paletizado=None, fecha_ref=None, holg
             alertas.append({"tipo": "Ubicación ZM_CAJA con 2+ artículos en preferencia (capacidad compartida)",
                             "ubicacion": u_, "articulo": ", ".join(g_["articulo"]),
                             "detalle": "Se calcula cada artículo con la capacidad completa → revisar vía ADC"})
-    for _, r in pos[pos["unidad_cap"].fillna("").str.lower().str.startswith("pal")].iterrows():
+    for _, r in pos[pos["unidad_cap"].fillna("").str.lower().str.startswith("pal") & pos["capacidad"].notna()].iterrows():
         alertas.append({"tipo": "Posición ZM_CAJA con capacidad en Palés (se lee como cajas)", "ubicacion": r["ubicacion"],
                         "articulo": r["articulo"], "detalle": f"Capacidad {int(r['capacidad'])} Palés → revisar vía ADC"})
     pos["capacidad"] = pos["capacidad"].fillna(0)
@@ -352,7 +361,8 @@ def calcular(fleet, vu, ubic, pref, zonas, paletizado=None, fecha_ref=None, holg
                         "articulo": r["articulo"], "detalle": f"Encontrado {r['Articulo']} ({int(r['Cantidad'])} cj)"})
 
     # posiciones ZM_PICK / ZM_PALLET (pallet en piso) asignadas al MISMO artículo: también sirven de origen
-    pick_pal = zonas[zonas["zona_movimiento"].isin(["ZM_PICK", "ZM_PALLET"])][["ubicacion"]]
+    pick_pal = zonas[zonas["zona_movimiento"].isin(["ZM_PICK", "ZM_PALLET"]) &
+                     ~zonas["zona_movimiento"].isin(zonas_mov)][["ubicacion"]]
     pick_pal = pick_pal.merge(pref[["ubicacion", "articulo"]], on="ubicacion")
     llave_pp = set(zip(pick_pal["ubicacion"], pick_pal["articulo"]))
     es_pp = pd.Series([(u, a) in llave_pp for u, a in zip(disp["Ubicacion"], disp["Articulo"])], index=disp.index)
@@ -418,8 +428,9 @@ def calcular(fleet, vu, ubic, pref, zonas, paletizado=None, fecha_ref=None, holg
     desc_f = fleet.drop_duplicates("sku_sap").set_index("sku_sap")["descripcion_truck"]
     t["descripcion"] = t["articulo"].map(desc_f).fillna(t["articulo"].map(desc)).fillna("")
     t["pasillo"] = t["ubicacion"].map(pasillo_de)
+    t["tipo_zona"] = t["zona_movimiento"].map(NOMBRE_ZONA).fillna(t["zona_movimiento"])
 
-    resumen = t[["secuencia", "pasillo", "ubicacion", "zona_trabajo", "articulo", "descripcion", "rutas",
+    resumen = t[["secuencia", "pasillo", "ubicacion", "tipo_zona", "zona_trabajo", "articulo", "descripcion", "rutas",
                  "venta_cajas", "capacidad", "stock_picking", "necesidad", "reponer_ola1", "reponer_intermedio",
                  "llenados_extra", "stock_almacenamiento", "stock_zm_pick", "faltante_cd", "ruta_escasez_hoy",
                  "ruta_escasez_lleno", "estado"]].rename(columns={"ubicacion": "ubicacion_zm_caja",
@@ -504,7 +515,7 @@ def calcular(fleet, vu, ubic, pref, zonas, paletizado=None, fecha_ref=None, holg
                             "detalle": f"Picking vence {r['Fecha de caducidad']:%d-%m-%Y} · almacenamiento "
                                        f"tiene {m_:%d-%m-%Y} (se pickea primero lo más nuevo)"})
 
-    sin_zm["motivo"] = "Sin posición ZM_CAJA (sale por pallet / trabajo dirigido u otra zona)"
+    sin_zm["motivo"] = f"Sin posición {'/'.join(sorted({NOMBRE_ZONA.get(z, z) for z in zonas_mov}))} asignada"
     sin_map = (fleet[fleet["sku_sap"] == "SIN MAPEO"].groupby("sku_truck", as_index=False)
                .agg(descripcion=("descripcion_truck", "first"), cajas=("cajas_pedido", "sum"),
                     rutas=("camion", "nunique")))
@@ -605,13 +616,17 @@ def hoja_reposicion(resumen, movs):
                                    "ubicacion_origen": "SIN STOCK", "ubicacion_destino": q["ubicacion_zm_caja"],
                                    "cantidad": q["faltante_cd"], "caducidad": pd.NaT}))
     if not filas:
-        return pd.DataFrame(columns=["Pasillo", "SKU", "Descripción", "Origen", "Destino", "Cantidad"])
+        return pd.DataFrame(columns=["Pasillo", "Zona", "SKU", "Descripción", "Origen", "Destino", "Cantidad"])
     h = pd.concat(filas, ignore_index=True)
     h = h[h["cantidad"] > 0]
     h["pasillo"] = h["ubicacion_destino"].map(pasillo_de)
     h["sin_stock"] = (h["ubicacion_origen"] == "SIN STOCK").astype(int)
     h = h.sort_values(["pasillo", "ubicacion_destino", "sin_stock", "caducidad"])
-    return pd.DataFrame({"Pasillo": h["pasillo"].values, "SKU": h["articulo"].values,
+    zona = (resumen.set_index("ubicacion_zm_caja")["tipo_zona"].to_dict()
+            if resumen is not None and "tipo_zona" in resumen else {})
+    return pd.DataFrame({"Pasillo": h["pasillo"].values,
+                         "Zona": h["ubicacion_destino"].map(zona).fillna("ZM_CAJA").values,
+                         "SKU": h["articulo"].values,
                          "Descripción": h["descripcion"].values, "Origen": h["ubicacion_origen"].values,
                          "Destino": h["ubicacion_destino"].values, "Cantidad": h["cantidad"].astype(int).values})
 
